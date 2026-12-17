@@ -49,6 +49,7 @@ What `./install.sh` does:
 - Launch `smtty` (or standalone `gamescope`) on **TTY1**, switch to **TTY2** (`Ctrl+Alt+F2`) and start screensharing in Concord (or any other portal client).
 - You do not need to launch a game first; Steam Big Picture inside Gamescope is already exposed as a PipeWire `Video/Source`.
 - Some clients wait only a few seconds for the first video frame after starting a stream (for example, Concord has a 5-second startup timeout).
+- **Mouse look stops after switching TTYs:** In some Proton/Unity games, switching from TTY1 to TTY2 and back can drop relative mouse input while menus and clicks still work (same Gamescope raw-input re-grab quirk as [ValveSoftware/gamescope#2042](https://github.com/ValveSoftware/gamescope/issues/2042)). **Workaround:** open and close the Steam overlay (`Shift+Tab`) while jiggling the mouse to re-acquire raw mouse look. You can also test `PROTON_ENABLE_WAYLAND=1 %command%` in a game's Steam launch options.
 
 ## License
 
