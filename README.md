@@ -48,7 +48,7 @@ What `./install.sh` does:
 
 - Launch `smtty` (or standalone `gamescope`) on **TTY1**, switch to **TTY2** (`Ctrl+Alt+F2`) and start screensharing in Concord (or any other portal client).
 - You do not need to launch a game first; Steam Big Picture inside Gamescope is already exposed as a PipeWire `Video/Source`.
-- Some clients wait only a few seconds for the first video frame after starting a stream (for example, Concord has a 5-second startup timeout). If Gamescope pauses rendering while TTY1 is inactive, switch back to TTY1 (`Ctrl+Alt+F1`) right after starting the stream so Gamescope pushes its first frame.
+- Some clients wait only a few seconds for the first video frame after starting a stream (for example, Concord has a 5-second startup timeout).
 
 ## License
 
