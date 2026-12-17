@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# gscast: list and switch active Gamescope sessions for xdg-desktop-portal-gamescope.
+# License: MIT
+
+set -euo pipefail
+
+LIVE_SWAP=0
+
+info()  { printf '[info] %s\n' "$*"; }
+warn()  { printf '[warn] %s\n' "$*" >&2; }
+error() { printf '[error] %s\n' "$*" >&2; }
+die()   { error "$*"; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: gscast [OPTIONS] [TARGET]
+
+List active Gamescope sessions and switch which one xdg-desktop-portal-gamescope
+streams to portal clients (such as Concord).
+
+Targets:
+  (none)           Interactive picker (lists sessions if non-interactive)
+  list             List active Gamescope sessions and current portal target
+  <number>         Select session by its list number (e.g. 1, 2)
+  <gamescope-N>    Select session by socket name (e.g. gamescope-0, gamescope-1)
+
+Options:
+  --live           Experimental: also try to hot-swap an active PipeWire video
+                   link (e.g. concord-screen-capture) without restarting the stream
+  -h, --help       Show this help message
+EOF
+}
+
+setup_user_bus_env() {
+  local uid
+  uid="$(id -u)"
+  if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "/run/user/$uid" ]]; then
+    export XDG_RUNTIME_DIR="/run/user/$uid"
+  fi
+  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "/run/user/$uid/bus" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+  fi
+}
+
+current_target() {
+  local env_line=""
+  env_line="$(systemctl --user show-environment 2>/dev/null | grep -E '^GAMESCOPE_WAYLAND_DISPLAY=' || true)"
+  if [[ -n "$env_line" ]]; then
+    printf '%s' "${env_line#GAMESCOPE_WAYLAND_DISPLAY=}"
+  else
+    printf 'gamescope-0'
+  fi
+}
+
+# Populate parallel arrays: SOCKETS, PIDS, TTYS, APPS
+SOCKETS=()
+PIDS=()
+TTYS=()
+APPS=()
+
+discover_sessions() {
+  SOCKETS=()
+  PIDS=()
+  TTYS=()
+  APPS=()
+
+  local runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  local proc_dir pid comm fd_link target sock tty app cmdline
+  local -A seen=()
+
+  for proc_dir in /proc/[0-9]*; do
+    [[ -r "$proc_dir/comm" ]] || continue
+    read -r comm < "$proc_dir/comm" || continue
+    [[ "$comm" == "gamescope" ]] || continue
+    pid="${proc_dir#/proc/}"
+
+    sock=""
+    for fd_link in "$proc_dir"/fd/*; do
+      [[ -L "$fd_link" ]] || continue
+      target="$(readlink -- "$fd_link" 2>/dev/null || true)"
+      if [[ "$target" == "$runtime_dir"/gamescope-[0-9]*.lock ]]; then
+        sock="${target##*/}"
+        sock="${sock%.lock}"
+        if [[ "$sock" =~ ^gamescope-[0-9]+$ && -S "$runtime_dir/$sock" ]]; then
+          break
+        fi
+        sock=""
+      fi
+    done
+
+    [[ -n "$sock" ]] || continue
+    [[ -z "${seen[$sock]:-}" ]] || continue
+    seen[$sock]=1
+
+    tty="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    [[ -n "$tty" ]] || tty="?"
+
+    # Extract launched app after "--" from /proc/$pid/cmdline
+    app=""
+    if [[ -r "$proc_dir/cmdline" ]]; then
+      cmdline="$(tr '\0' '\n' < "$proc_dir/cmdline" 2>/dev/null || true)"
+      app="$(printf '%s\n' "$cmdline" | awk 'found { out = (out ? out " " $0 : $0) } $0 == "--" { found = 1 } END { print out }')"
+    fi
+    [[ -n "$app" ]] || app="(unknown app)"
+
+    SOCKETS+=("$sock")
+    PIDS+=("$pid")
+    TTYS+=("$tty")
+    APPS+=("$app")
+  done
+}
+
+print_sessions() {
+  local cur="$1"
+  local i mark
+  if ((${#SOCKETS[@]} == 0)); then
+    info "No active Gamescope sessions found. (Current portal target: $cur)"
+    return 0
+  fi
+
+  printf 'Active Gamescope sessions (current portal target: %s):\n' "$cur"
+  for ((i = 0; i < ${#SOCKETS[@]}; i++)); do
+    mark=""
+    if [[ "${SOCKETS[$i]}" == "$cur" ]]; then
+      mark=" [active]"
+    fi
+    printf '  [%d] %-12s  PID %-7s  %-6s  %s%s\n' \
+      "$((i + 1))" "${SOCKETS[$i]}" "${PIDS[$i]}" "${TTYS[$i]}" "${APPS[$i]}" "$mark"
+  done
+}
+
+live_relink_pipewire() {
+  local target_pid="$1"
+  if ! command -v pw-dump >/dev/null 2>&1 || ! command -v pw-link >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+    warn "Live swap requires pw-dump, pw-link and python3; restart your stream to apply."
+    return 1
+  fi
+
+  local plan=""
+  plan="$(pw-dump | python3 - "$target_pid" <<'PY'
+import json, sys
+
+target_pid = int(sys.argv[1])
+objs = json.load(sys.stdin)
+
+clients = {}
+nodes = {}
+ports = {}
+links = []
+
+for obj in objs:
+    otype = obj.get("type", "")
+    oid = obj.get("id")
+    props = (obj.get("info") or {}).get("props") or {}
+    if otype == "PipeWire:Interface:Client":
+        clients[oid] = props
+    elif otype == "PipeWire:Interface:Node":
+        nodes[oid] = props
+    elif otype == "PipeWire:Interface:Port":
+        ports[oid] = (obj.get("info") or {})
+    elif otype == "PipeWire:Interface:Link":
+        links.append(obj)
+
+# Find PipeWire Video/Source nodes belonging to gamescope
+gamescope_nodes = {}
+target_node_id = None
+for nid, props in nodes.items():
+    if props.get("node.name") == "gamescope" and props.get("media.class") == "Video/Source":
+        cid = props.get("client.id")
+        cprops = clients.get(cid, {})
+        cpid = cprops.get("application.process.id")
+        gamescope_nodes[nid] = cpid
+        if cpid == target_pid:
+            target_node_id = nid
+
+if target_node_id is None:
+    print("ERR:no_target_node")
+    sys.exit(0)
+
+# Find output port ID for target gamescope node
+target_out_port = None
+for pid_id, pinfo in ports.items():
+    pprops = pinfo.get("props") or {}
+    if pprops.get("node.id") == target_node_id and pinfo.get("direction") == "output":
+        target_out_port = pid_id
+        break
+
+if target_out_port is None:
+    print("ERR:no_target_port")
+    sys.exit(0)
+
+# Find any active link from a gamescope Video/Source node to a consumer (e.g. concord-screen-capture)
+swaps = []
+for link in links:
+    linfo = link.get("info") or {}
+    out_node = linfo.get("output-node-id")
+    in_node = linfo.get("input-node-id")
+    out_port = linfo.get("output-port-id")
+    in_port = linfo.get("input-port-id")
+    if out_node in gamescope_nodes:
+        if out_node == target_node_id:
+            print(f"ALREADY:{in_node}")
+        else:
+            swaps.append((out_port, in_port, in_node))
+
+if not swaps:
+    print("NONE")
+else:
+    for out_port, in_port, in_node in swaps:
+        print(f"SWAP:{out_port}:{in_port}:{target_out_port}:{in_node}")
+PY
+)"
+
+  local swapped=0 already=0 line old_out in_port new_out in_node
+  while IFS= read -r line; do
+    case "$line" in
+      ERR:no_target_node)
+        warn "Target Gamescope PipeWire Video/Source node not found; restart your stream to apply."
+        return 1
+        ;;
+      ERR:no_target_port)
+        warn "Target Gamescope PipeWire output port not found; restart your stream to apply."
+        return 1
+        ;;
+      ALREADY:*)
+        already=1
+        ;;
+      SWAP:*)
+        IFS=: read -r _ old_out in_port new_out in_node <<< "$line"
+        info "Live-swapping PipeWire consumer node $in_node (port $old_out -> $new_out)..."
+        if pw-link -d -- "$old_out" "$in_port" && pw-link -- "$new_out" "$in_port"; then
+          swapped=1
+        else
+          warn "pw-link swap failed; restart your stream in your client to pick up the new source."
+          return 1
+        fi
+        ;;
+      NONE)
+        ;;
+    esac
+  done <<< "$plan"
+
+  if ((swapped)); then
+    info "Live PipeWire video swap succeeded!"
+    return 0
+  elif ((already)); then
+    info "Active stream is already linked to this Gamescope session."
+    return 0
+  else
+    info "No active Gamescope video stream currently linked; start your stream in Concord."
+    return 0
+  fi
+}
+
+switch_to() {
+  local sock="$1"
+  local pid="$2"
+  local app="$3"
+
+  [[ "$sock" =~ ^gamescope-[0-9]+$ ]] || die "Invalid socket name: $sock"
+
+  systemctl --user set-environment "GAMESCOPE_WAYLAND_DISPLAY=$sock"
+  systemctl --user restart xdg-desktop-portal-gamescope.service
+
+  info "Portal target set to $sock ($app)."
+
+  if ((LIVE_SWAP)); then
+    live_relink_pipewire "$pid" || true
+  else
+    info "Start or restart your stream in Concord (or any portal client) to use $sock."
+  fi
+}
+
+main() {
+  local target=""
+  while (($# > 0)); do
+    case "$1" in
+      --live)
+        LIVE_SWAP=1
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      -*)
+        die "Unknown option: $1 (use --help for usage)"
+        ;;
+      *)
+        [[ -z "$target" ]] || die "Unexpected extra argument: $1"
+        target="$1"
+        ;;
+    esac
+    shift
+  done
+
+  setup_user_bus_env
+  discover_sessions
+
+  local cur
+  cur="$(current_target)"
+
+  if [[ "$target" == "list" ]]; then
+    print_sessions "$cur"
+    exit 0
+  fi
+
+  if ((${#SOCKETS[@]} == 0)); then
+    print_sessions "$cur"
+    exit 1
+  fi
+
+  if [[ -z "$target" ]]; then
+    print_sessions "$cur"
+    if [[ ! -t 0 ]]; then
+      exit 0
+    fi
+    printf '\nSelect session [1-%d] (or q to quit): ' "${#SOCKETS[@]}"
+    read -r target || exit 0
+    [[ -n "$target" && "$target" != "q" && "$target" != "Q" ]] || exit 0
+  fi
+
+  local idx=-1 i
+  if [[ "$target" =~ ^[0-9]+$ ]]; then
+    idx=$((target - 1))
+    if ((idx < 0 || idx >= ${#SOCKETS[@]})); then
+      die "Selection '$target' out of range (1-${#SOCKETS[@]})."
+    fi
+  elif [[ "$target" =~ ^gamescope-[0-9]+$ ]]; then
+    for ((i = 0; i < ${#SOCKETS[@]}; i++)); do
+      if [[ "${SOCKETS[$i]}" == "$target" ]]; then
+        idx=$i
+        break
+      fi
+    done
+    ((idx >= 0)) || die "No live Gamescope session found for '$target'."
+  else
+    die "Invalid target '$target'. Pass a session number (1-${#SOCKETS[@]}) or socket name (e.g. gamescope-0)."
+  fi
+
+  switch_to "${SOCKETS[$idx]}" "${PIDS[$idx]}" "${APPS[$idx]}"
+}
+
+main "$@"

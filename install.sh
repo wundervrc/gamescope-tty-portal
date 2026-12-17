@@ -288,6 +288,14 @@ EOF
 
   info "Wrote user portal config to $udir"
   info "Wrote systemd user drop-ins under $sdir"
+
+  local script_dir
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -f "$script_dir/gscast" ]]; then
+    mkdir -p -- "$HOME/.local/bin"
+    install -m 0755 -- "$script_dir/gscast" "$HOME/.local/bin/gscast"
+    info "Installed multi-Gamescope switcher to $HOME/.local/bin/gscast"
+  fi
 }
 
 setup_user_bus_env() {
@@ -339,12 +347,13 @@ do_uninstall() {
   udir="$(user_portal_dir)"
   sdir="$(user_systemd_dir)"
 
-  info "Removing user portal config and systemd drop-ins..."
+  info "Removing user portal config, switcher and systemd drop-ins..."
   rm -f -- \
     "$udir/gamescope.portal" \
     "$udir/portals.conf" \
     "$sdir/xdg-desktop-portal.service.d/gamescope.conf" \
-    "$sdir/xdg-desktop-portal-gamescope.service.d/gamescope.conf"
+    "$sdir/xdg-desktop-portal-gamescope.service.d/gamescope.conf" \
+    "$HOME/.local/bin/gscast"
 
   rmdir --ignore-fail-on-non-empty -- \
     "$udir" \
