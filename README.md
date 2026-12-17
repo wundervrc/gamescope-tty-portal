@@ -37,7 +37,7 @@ What `./install.sh` does:
 ./install.sh --force-build      Rebuild and reinstall xdg-desktop-portal-gamescope
 ./install.sh --prefix DIR       Install prefix for meson (default: /usr)
 ./install.sh --ref REF          Git commit, tag or branch to build (default: c99b9f7a6357e4753391c13933ef8bbfc3a9b7bb)
-./install.sh --uninstall        Remove user portal config and systemd drop-ins created by this script
+./install.sh --uninstall        Remove user portal config, gscast and systemd drop-ins created by this script
 ```
 
 ## Switching between multiple Gamescope sessions (`gscast`)
@@ -54,7 +54,8 @@ gscast --live 2        # experimental: also try hot-swapping an active PipeWire 
 
 ## Requirements
 
-- **Runtime:** `gamescope`, `pipewire`, `wireplumber`, `xdg-desktop-portal`, `systemd` user session
+- **Runtime:** `bash` 4+, `gamescope`, `pipewire`, `wireplumber`, `xdg-desktop-portal`, `systemd` user session
+- **Optional (`gscast --live`):** `python3`, `pw-dump` and `pw-link`
 - **Build (only when compiling `xdg-desktop-portal-gamescope`):** `git`, `meson`, `ninja`, `rust`/`cargo`, `pkg-config`, `dbus` and `systemd` dev headers
 
 ## Usage tips

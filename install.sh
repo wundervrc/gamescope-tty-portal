@@ -295,6 +295,10 @@ EOF
     mkdir -p -- "$HOME/.local/bin"
     install -m 0755 -- "$script_dir/gscast" "$HOME/.local/bin/gscast"
     info "Installed multi-Gamescope switcher to $HOME/.local/bin/gscast"
+    case ":${PATH:-}:" in
+      *":$HOME/.local/bin:"*) ;;
+      *) warn "$HOME/.local/bin is not in your PATH; add it to run 'gscast' directly." ;;
+    esac
   fi
 }
 
@@ -352,16 +356,24 @@ do_uninstall() {
     "$udir/gamescope.portal" \
     "$udir/portals.conf" \
     "$sdir/xdg-desktop-portal.service.d/gamescope.conf" \
-    "$sdir/xdg-desktop-portal-gamescope.service.d/gamescope.conf" \
-    "$HOME/.local/bin/gscast"
+    "$sdir/xdg-desktop-portal-gamescope.service.d/gamescope.conf"
+
+  if [[ -f "$HOME/.local/bin/gscast" ]] && grep -q 'xdg-desktop-portal-gamescope' "$HOME/.local/bin/gscast" 2>/dev/null; then
+    rm -f -- "$HOME/.local/bin/gscast"
+  fi
+
+  setup_user_bus_env
+  local rt_dropin="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/user/xdg-desktop-portal-gamescope.service.d/target.conf"
+  rm -f -- "$rt_dropin"
 
   rmdir --ignore-fail-on-non-empty -- \
     "$udir" \
     "$sdir/xdg-desktop-portal.service.d" \
-    "$sdir/xdg-desktop-portal-gamescope.service.d" 2>/dev/null || true
+    "$sdir/xdg-desktop-portal-gamescope.service.d" \
+    "$(dirname -- "$rt_dropin")" 2>/dev/null || true
 
-  setup_user_bus_env
   if command -v systemctl >/dev/null 2>&1 && systemctl --user daemon-reload >/dev/null 2>&1; then
+    systemctl --user unset-environment GAMESCOPE_WAYLAND_DISPLAY 2>/dev/null || true
     systemctl --user restart xdg-desktop-portal.service 2>/dev/null || true
   fi
 
