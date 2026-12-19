@@ -52,23 +52,38 @@ gscast gamescope-1     # switch by socket name
 gscast --live 2        # experimental: also try hot-swapping an active PipeWire video link live
 ```
 
-## Launching official Discord from a TTY
+## Example: official Discord on a TTY
 
-Discord can run in its own Gamescope instance on a spare TTY. By default its screenshare code sees `XDG_SESSION_TYPE=x11` inside Gamescope and only captures its own isolated Xwayland display (you will just see Discord itself). Tell its capturer it is on Wayland so it goes through `xdg-desktop-portal-gamescope`, while keeping the Electron UI on XWayland:
+Any XDG ScreenCast portal client works with this setup. The official Discord client needs one extra step when it runs inside its own Gamescope on a spare TTY: by default its screenshare code sees `XDG_SESSION_TYPE=x11` there and only captures its own isolated Xwayland display (you just see Discord itself). Tell its capturer it is on Wayland so it goes through `xdg-desktop-portal-gamescope`, while keeping the Electron UI on XWayland:
 
 ```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-exec gamescope -f -W 1920 -H 1080 -w 1920 -h 1080 -r 60 -- \
-  sh -c 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY="${GAMESCOPE_WAYLAND_DISPLAY:-gamescope-0}" exec discord --ozone-platform=x11 --window-size=1920,1080 "$@"' _ "$@"
+gamescope -f -W 1920 -H 1080 -w 1920 -h 1080 -r 60 -- \
+  sh -c 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY="${GAMESCOPE_WAYLAND_DISPLAY:-gamescope-0}" exec discord --ozone-platform=x11 --window-size=1920,1080 "$@"' _
 ```
 
-Save it as e.g. `discord-gamescope.sh`, `chmod +x` it, log in on a free TTY (`Ctrl+Alt+F3`) and run it. Adjust `-W/-H/-w/-h/-r` (and add `-O <output>` if needed) for your display.
+Or use the ready-made launcher [`examples/discord-gamescope.sh`](examples/discord-gamescope.sh), which also detects Flatpak Discord (`com.discordapp.Discord`) and takes your display settings from environment variables:
+
+```bash
+./examples/discord-gamescope.sh
+GS_WIDTH=2560 GS_HEIGHT=1440 GS_REFRESH=144 GS_OUTPUT=DP-1 ./examples/discord-gamescope.sh
+DISCORD_CMD=discord-canary ./examples/discord-gamescope.sh
+```
+
+Log in on a free TTY (for example `Ctrl+Alt+F3`) and run it.
 
 - `XDG_SESSION_TYPE=wayland` + `WAYLAND_DISPLAY`: makes Discord's capturer use the PipeWire ScreenCast portal instead of X11 capture.
 - `--ozone-platform=x11`: keeps the Discord UI on Gamescope's XWayland (no `--expose-wayland` needed).
 - In Discord pick **Screen** (not a window). Whatever `gscast` is targeting (e.g. Steam on `gamescope-1`) is what gets streamed. To switch, run `gscast <n>` and restart the stream.
+
+> Chromium-based clients such as Vesktop or Equibop may also need `--enable-features=WebRTCPipeWireCapturer`; this is untested.
+
+## Tested on
+
+- CachyOS (Arch), NVIDIA GPU, gamescope 3.17.0, PipeWire + WirePlumber, no desktop environment
+- Steam Big Picture (`smtty`), helium-browser and official Discord 1.0.176 each in their own Gamescope on separate TTYs
+- Streaming to official Discord (NVENC) and Concord, switching targets with `gscast`
+
+Other distros, AMD/Intel GPUs and Flatpak Discord should work but are unconfirmed. Reports welcome via issues.
 
 ## Requirements
 
