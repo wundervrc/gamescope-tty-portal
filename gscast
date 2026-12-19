@@ -16,7 +16,7 @@ usage() {
 Usage: gscast [OPTIONS] [TARGET]
 
 List active Gamescope sessions and switch which one xdg-desktop-portal-gamescope
-streams to portal clients (such as Concord).
+streams to portal clients (such as Discord or Concord).
 
 Targets:
   (none)           Interactive picker (lists sessions if non-interactive)
@@ -118,13 +118,21 @@ discover_sessions() {
   runtime_dir="$(canonical_runtime_dir)"
 
   local proc_dir pid comm fd_link target sock tty app cmdline sock_num
+  local c_pid c_ppid child_env env_line cand vtnr
   local -A seen=()
+  local -A children_by_ppid=()
   local -a records=()
+
+  while read -r c_pid c_ppid; do
+    [[ -n "$c_pid" && -n "$c_ppid" ]] || continue
+    children_by_ppid[$c_ppid]="${children_by_ppid[$c_ppid]:+${children_by_ppid[$c_ppid]} }$c_pid"
+  done < <(ps -eo pid=,ppid= 2>/dev/null || true)
 
   for proc_dir in /proc/[0-9]*; do
     comm=""
     { read -r comm < "$proc_dir/comm"; } 2>/dev/null || continue
-    [[ "$comm" == "gamescope" ]] || continue
+    # Newer gamescope renames its main thread to "gamescope-wl"
+    [[ "$comm" == "gamescope" || "$comm" == "gamescope-wl" ]] || continue
     pid="${proc_dir#/proc/}"
 
     sock=""
@@ -141,11 +149,48 @@ discover_sessions() {
       fi
     done
 
+    # Fallback: /proc/$pid/fd is root-owned when gamescope has file capabilities
+    # (cap_sys_nice=eip makes it non-dumpable). Its direct children (gamescopereaper)
+    # are readable and inherit GAMESCOPE_WAYLAND_DISPLAY, LIBEI_SOCKET and XDG_VTNR.
+    vtnr=""
+    for c_pid in ${children_by_ppid[$pid]:-}; do
+      [[ -r "/proc/$c_pid/environ" ]] || continue
+      child_env="$({ tr '\0' '\n' < "/proc/$c_pid/environ"; } 2>/dev/null || true)"
+      [[ -n "$child_env" ]] || continue
+      while IFS= read -r env_line; do
+        case "$env_line" in
+          GAMESCOPE_WAYLAND_DISPLAY=*|WAYLAND_DISPLAY=*)
+            cand="${env_line#*=}"
+            if [[ -z "$sock" && "$cand" =~ ^gamescope-[0-9]+$ && -S "$runtime_dir/$cand" ]]; then
+              sock="$cand"
+            fi
+            ;;
+          LIBEI_SOCKET=*)
+            cand="${env_line#LIBEI_SOCKET=}"
+            if [[ -z "$sock" && "$cand" =~ ^gamescope-[0-9]+-ei$ && -S "$runtime_dir/${cand%-ei}" ]]; then
+              sock="${cand%-ei}"
+            fi
+            ;;
+          XDG_VTNR=*)
+            cand="${env_line#XDG_VTNR=}"
+            if [[ -z "$vtnr" && "$cand" =~ ^[0-9]+$ ]]; then
+              vtnr="$cand"
+            fi
+            ;;
+        esac
+      done <<< "$child_env"
+      [[ -n "$sock" && -n "$vtnr" ]] && break
+    done
+
     [[ -n "$sock" ]] || continue
     [[ -z "${seen[$sock]:-}" ]] || continue
     seen[$sock]=1
 
     tty="$(ps -o tty= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    # smtty runs gamescope under script(1), so ps reports pts/N; show the real VT
+    if [[ -n "$vtnr" && ( -z "$tty" || "$tty" == "?" || "$tty" == pts/* ) ]]; then
+      tty="tty$vtnr"
+    fi
     [[ -n "$tty" ]] || tty="?"
 
     # Extract launched app after "--" from /proc/$pid/cmdline and strip control chars
@@ -153,6 +198,12 @@ discover_sessions() {
     cmdline="$({ tr '\0' '\n' < "$proc_dir/cmdline"; } 2>/dev/null || true)"
     if [[ -n "$cmdline" ]]; then
       app="$(printf '%s\n' "$cmdline" | awk 'found { out = (out ? out " " $0 : $0) } $0 == "--" { found = 1 } END { print out }' | tr -d '[:cntrl:]')"
+    fi
+    # Launcher wrappers like `sh -c '... exec discord ...' _` -> show the exec'd command
+    if [[ "$app" =~ ^(/[^ ]*/)?(sh|bash|dash|zsh)\ -c\  && "$app" == *"exec "* ]]; then
+      app="${app##*exec }"
+      app="${app%% \"\$@\"*}"
+      app="${app%%\'*}"
     fi
     [[ -n "$app" ]] || app="(unknown app)"
 
@@ -367,10 +418,10 @@ switch_to() {
     elif ((rc == 2)); then
       info "No active Gamescope video stream currently linked; restarting portal backend for $sock ($app)."
       systemctl --user restart xdg-desktop-portal-gamescope.service
-      info "Start your stream in Concord (or any portal client) to use $sock."
+      info "Start your stream in Discord/Concord (or any portal client) to use $sock."
       return 0
     else
-      warn "Live swap failed; restarting portal backend for $sock ($app). Restart your stream in Concord."
+      warn "Live swap failed; restarting portal backend for $sock ($app). Restart your stream in Discord/Concord."
       systemctl --user restart xdg-desktop-portal-gamescope.service
       return 0
     fi
@@ -378,7 +429,7 @@ switch_to() {
 
   systemctl --user restart xdg-desktop-portal-gamescope.service
   info "Portal target set to $sock ($app)."
-  info "Start or restart your stream in Concord (or any portal client) to use $sock."
+  info "Start or restart your stream in Discord/Concord (or any portal client) to use $sock."
 }
 
 main() {

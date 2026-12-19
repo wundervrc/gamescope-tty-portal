@@ -2,7 +2,7 @@
 
 One-shot installer and user-level configuration for cross-TTY Gamescope screensharing (video and audio) without a desktop environment.
 
-Built for lightweight Linux gaming setups where you run [`smtty`](https://github.com/dillacorn/smtty) (Steam Big Picture in Gamescope) on **TTY1** and a Discord TUI client like [`concord`](https://github.com/chojs23/concord) (or any other XDG ScreenCast portal client) on **TTY2** with zero desktop environment and no tmux workaround.
+Built for lightweight Linux gaming setups where you run [`smtty`](https://github.com/dillacorn/smtty) (Steam Big Picture in Gamescope) on **TTY1** and the official Discord client (inside its own Gamescope), a Discord TUI client like [`concord`](https://github.com/chojs23/concord), or any other XDG ScreenCast portal client on **TTY2** with zero desktop environment and no tmux workaround.
 
 ## Why this exists
 
@@ -47,10 +47,28 @@ If you run more than one Gamescope instance across TTYs (for example `smtty` on 
 ```bash
 gscast                 # interactive picker (lists live sessions and ignores stale sockets)
 gscast list            # show active Gamescope sessions and current portal target
-gscast 2               # switch by list number (then start or restart stream in Concord)
+gscast 2               # switch by list number (then start or restart your stream in Discord/Concord)
 gscast gamescope-1     # switch by socket name
 gscast --live 2        # experimental: also try hot-swapping an active PipeWire video link live
 ```
+
+## Launching official Discord from a TTY
+
+Discord can run in its own Gamescope instance on a spare TTY. By default its screenshare code sees `XDG_SESSION_TYPE=x11` inside Gamescope and only captures its own isolated Xwayland display (you will just see Discord itself). Tell its capturer it is on Wayland so it goes through `xdg-desktop-portal-gamescope`, while keeping the Electron UI on XWayland:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+exec gamescope -f -W 1920 -H 1080 -w 1920 -h 1080 -r 60 -- \
+  sh -c 'XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY="${GAMESCOPE_WAYLAND_DISPLAY:-gamescope-0}" exec discord --ozone-platform=x11 --window-size=1920,1080 "$@"' _ "$@"
+```
+
+Save it as e.g. `discord-gamescope.sh`, `chmod +x` it, log in on a free TTY (`Ctrl+Alt+F3`) and run it. Adjust `-W/-H/-w/-h/-r` (and add `-O <output>` if needed) for your display.
+
+- `XDG_SESSION_TYPE=wayland` + `WAYLAND_DISPLAY`: makes Discord's capturer use the PipeWire ScreenCast portal instead of X11 capture.
+- `--ozone-platform=x11`: keeps the Discord UI on Gamescope's XWayland (no `--expose-wayland` needed).
+- In Discord pick **Screen** (not a window). Whatever `gscast` is targeting (e.g. Steam on `gamescope-1`) is what gets streamed. To switch, run `gscast <n>` and restart the stream.
 
 ## Requirements
 
@@ -60,7 +78,7 @@ gscast --live 2        # experimental: also try hot-swapping an active PipeWire 
 
 ## Usage tips
 
-- Launch `smtty` (or standalone `gamescope`) on **TTY1**, switch to **TTY2** (`Ctrl+Alt+F2`) and start screensharing in Concord (or any other portal client).
+- Launch `smtty` (or standalone `gamescope`) on **TTY1**, switch to **TTY2** (`Ctrl+Alt+F2`) and start screensharing in Discord, Concord or any other portal client.
 - You do not need to launch a game first; Steam Big Picture inside Gamescope is already exposed as a PipeWire `Video/Source`.
 - Some clients wait only a few seconds for the first video frame after starting a stream (for example, Concord has a 5-second startup timeout).
 - **Mouse look stops after switching TTYs:** In some Proton/Unity games, switching from TTY1 to TTY2 and back can drop relative mouse input while menus and clicks still work (same Gamescope raw-input re-grab quirk as [ValveSoftware/gamescope#2042](https://github.com/ValveSoftware/gamescope/issues/2042)). **Workaround:** open and close the Steam overlay (`Shift+Tab`) while jiggling the mouse to re-acquire raw mouse look. You can also test `PROTON_ENABLE_WAYLAND=1 %command%` in a game's Steam launch options.

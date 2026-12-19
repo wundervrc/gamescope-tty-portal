@@ -402,7 +402,7 @@ main() {
   configure_user_portal
   reload_and_verify
 
-  info "Done! Start smtty (or gamescope) on TTY1 and share from Concord or any portal client on TTY2."
+  info "Done! Start smtty (or gamescope) on TTY1 and share from Discord, Concord or any portal client on TTY2."
 }
 
 main "$@"
